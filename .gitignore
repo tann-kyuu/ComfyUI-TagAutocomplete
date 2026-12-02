@@ -1,0 +1,31 @@
+# Tag databases (rebuild with scripts/build_db.py, or fetch from a release asset)
+data/*.sqlite3
+data/*.sqlite3-journal
+data/*.sqlite3-wal
+data/*.sqlite3-shm
+data/pending.sqlite3
+
+# Raw dumps pulled from Gelbooru / HuggingFace
+*.jsonl
+*.jsonl.gz
+data/gelbooru_tags*
+scripts/*.jsonl
+scripts/*.csv
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# API credentials
+.env
