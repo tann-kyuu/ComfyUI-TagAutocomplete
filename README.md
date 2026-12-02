@@ -1,7 +1,7 @@
 # ComfyUI-TagAutocomplete
 
 给 ComfyUI 的提示词输入框加 **Tab 补全**：直接用本地 SQLite 索引 Gelbooru 全量标签库
-（1,244,882 条，2026-06-11 数据），按帖子数排序；精确 / 前缀 / 词首 / 子串四级召回。
+（1,244,876 条，2026-06-11 数据），按帖子数排序；精确 / 前缀 / 词首 / 子串四级召回。
 
 纯前端扩展 + 2 个轻量 HTTP 接口，**不注册任何节点**，不占显存、不影响工作流。
 
@@ -13,26 +13,33 @@
 
 ## 1. 安装
 
-把整个文件夹放到 ComfyUI 的 `custom_nodes` 下，重启 ComfyUI：
-
 ```powershell
-Copy-Item -Recurse .\ComfyUI-TagAutocomplete  D:\ComfyUI\custom_nodes\
+# 1) 把整个文件夹放到 ComfyUI 的 custom_nodes 下
+git clone https://github.com/tann-kyuu/ComfyUI-TagAutocomplete D:\ComfyUI\custom_nodes\ComfyUI-TagAutocomplete
+cd D:\ComfyUI\custom_nodes\ComfyUI-TagAutocomplete
+
+# 2) 下载预构建的标签库（release 资产，~22 MB zip → 45 MB sqlite）
+& D:\ComfyUI\.venv\Scripts\python.exe .\scripts\get_tags.py
 ```
 
-> ⚠️ 仓库里**不含** `data/tags.sqlite3`（45 MB 的二进制，不适合放进 git 历史）。
-> 首次使用前按 [第 3 节 · 重建 / 更新](#重建--更新) 生成一次即可，之后无需再动。
-
-重启后控制台应出现：
+重启 ComfyUI，控制台应出现：
 
 ```
-[TagAutocomplete] 1,244,882 tags loaded (45 MB, substring index: yes)
+[TagAutocomplete] 1,244,876 tags loaded (45 MB, substring index: yes)
 ```
 
 浏览器 F12 控制台：
 
 ```
-[TagAutocomplete] ready - 1,244,882 tags (substring index: yes)
+[TagAutocomplete] ready - 1,244,876 tags (substring index: yes)
 ```
+
+> ⚠️ 仓库里**不含** `data/tags.sqlite3`（45 MB 的二进制，不适合放进 git 历史）。
+> 首次使用前跑一次 `scripts/get_tags.py` 即可，之后无需再动；
+> 想自己从 dump 建库照样可以，见 [第 3 节 · 重建 / 更新](#重建--更新)。
+>
+> ComfyUI **正在运行**时下载？加 `--pending`，文件会存成 `data/pending.sqlite3`，
+> 下次启动时由 `__init__.py` 自动顶上去（Windows 下 sqlite 被 mmap，盖不上去）。
 
 ## 2. 使用
 
@@ -61,7 +68,12 @@ Copy-Item -Recurse .\ComfyUI-TagAutocomplete  D:\ComfyUI\custom_nodes\
 ## 3. 标签库
 
 - 数据：`data/tags.sqlite3`，来自 [Gelbooru-Tags-Full 2026-06-11](https://huggingface.co/datasets/DraconicDragon/Gelbooru-Tags-Full_2026-06-11)
-  （1,393,773 行原始数据 → 去空名、去 category 6 废弃标签、去重后 **1,244,882** 条）。
+  （1,393,773 行原始数据 → 去空名、去 category 6 废弃标签、去重后 **1,244,876** 条）。
+- 元信息写在 `meta` 表里（`built_at` / `tag_count` / `min_count` / `fts_min_count`），
+  `GET /tagautocomplete/stats` 会一并返回，release 脚本也靠它命名版本。
+- 已知小问题：原始 dump 里有 8 条是**双重转义**（`april_o&amp;#039;neil`），本库已还原成
+  `april_o'neil`，其中 6 条和已有的正常条目合并。所以别用旧库反复重建——
+  从已是干净数据的 dump 重建时加 `--no-unescape`。
 - 每条含：`name`（如 `long_hair`）、`count`（该标签的帖子数）、`category`（0 general / 1 artist / 3 copyright / 4 character / 5 meta）。
 - 表结构是 `WITHOUT ROWID` + `name` 作聚簇主键：主键即索引，省掉一份二级索引（77.6 MB → 45 MB）。
 - 子串/词首搜索用 SQLite FTS5 `trigram` 索引，只为 `count >= 20` 的标签建立（约 235k 条，~19 MB）。
@@ -109,7 +121,39 @@ Copy-Item .\data\tags.sqlite3  D:\ComfyUI\custom_nodes\ComfyUI-TagAutocomplete\d
 > 全量约 1.4M 条、100 条/次，抓完要几个小时，脚本按 `after_id` 续传。
 > 换数据库文件位置可用环境变量 `TAG_AUTOCOMPLETE_DB`。
 
-## 4. 接口
+## 4. 数据库怎么分发（为什么不进 git）
+
+GitHub 的硬限制是 **单文件 100 MB**（超过直接拒推）、50 MB 开始警告；
+而且 git 历史只增不减——一个 45 MB 的二进制文件，每次数据更新就再存一份，
+仓库几周内就能涨到几百 MB，后面想删还得 rewrite history。
+
+所以分三处放，各管职责：
+
+| 内容 | 放哪 | 体积 | 理由 |
+|---|---|---|---|
+| 代码 | git 仓库 | ~50 KB | 正常版本管理 |
+| `tags.sqlite3.zip` | **GitHub Release 资产** | ~22 MB | 不计入仓库配额（单资产上限 2 GB），`/releases/latest/download/` 永久直链，删旧版就是真删 |
+| 原始 dump（138 MB jsonl） | **不传**，需要时自己拉 | — | 超过 100 MB 硬限制；且完全可从 API / [HuggingFace](https://huggingface.co/datasets/DraconicDragon/Gelbooru-Tags-Full_2026-06-11) 重新生成 |
+
+发布新版数据库：
+
+```powershell
+& D:\ComfyUI\.venv\Scripts\python.exe .\scripts\make_release.py            # 生成 dist\tags.sqlite3.zip + .sha256
+& D:\ComfyUI\.venv\Scripts\python.exe .\scripts\make_release.py --publish  # 顺手 gh release create --latest
+```
+
+用户端就一句：`python scripts/get_tags.py`（自动校验 sha256、解压、校验表结构）。
+
+### 其他方案的坑
+
+- **Git LFS**：免费额度 1 GB 存储 + 1 GB/月流量；45 MB 的库每次更新都吃一遍流量，
+  克隆者还得装 git-lfs。插件用户往往只是下载 zip，LFS 不划算。
+- **直接 commit 进仓库**：现在能推，但历史里永久留一份；以后想清理要
+  `git filter-repo` + force push，所有 fork 都会跟着坏掉。
+- **发布到 HuggingFace datasets 也行**：如果你想让数据可被检索/浏览，可以两边都发，
+  README 里给两个下载源。代码侧只需要改 `get_tags.py --url`。
+
+## 5. 接口
 
 ```
 GET /tagautocomplete/stats
@@ -125,7 +169,7 @@ GET /tagautocomplete/search?q=long_h&limit=20&substring=1
 
 查询耗时（前缀/词首/精确合并，整条查询）：2–3 个字符 ~1–2 ms，单字符 ~7 ms。
 
-## 5. 和 pysssss / ComfyUI-Custom-Scripts 共存
+## 6. 和 pysssss / ComfyUI-Custom-Scripts 共存
 
 `ComfyUI-Custom-Scripts` 的 Text Autocomplete 也绑 Tab。本插件做了双向避让：
 
@@ -134,25 +178,34 @@ GET /tagautocomplete/search?q=long_h&limit=20&substring=1
 
 两者都想用的话，建议在设置里关掉 `🐍 Text Autocomplete`，只用本插件（标签库更全、带热度排序）。
 
-## 6. 结构
+## 7. 结构
 
 ```
 ComfyUI-TagAutocomplete/
-├─ __init__.py                 # 注册 /tagautocomplete/* 路由 + WEB_DIRECTORY
-├─ tag_db.py                   # SQLite 查询：精确 → 前缀 → 子串，按热度排序
-├─ data/tags.sqlite3           # 1.24M 标签 + trigram 索引（45 MB）
+├─ __init__.py                 # 注册 /tagautocomplete/* 路由 + WEB_DIRECTORY + pending 库热替换
+├─ tag_db.py                   # SQLite 查询：精确 / 前缀 / 词首 / 子串，按热度排序
+├─ data/tags.sqlite3           # 1.24M 标签 + trigram 索引（45 MB，git 里没有，靠 release 下载）
+├─ scripts/get_tags.py         # 下载 release 里的预构建库（校验 sha256）
 ├─ scripts/build_db.py         # dump(jsonl/csv/txt) → sqlite（含 FTS5 trigram）
+├─ scripts/make_release.py     # 打包 data/tags.sqlite3 → release 资产
 ├─ scripts/fetch_gelbooru_tags.py  # 从 Gelbooru API 增量抓取
-└─ web/tag_autocomplete.js     # 前端扩展：Tab 补全、候选框、设置项
+├─ web/tag_autocomplete.js     # 前端扩展：Tab 补全、候选框、设置项
+├─ LICENSE                     # MIT（仅代码）
+└─ NOTICE.md                   # 数据来源与再分发说明
 ```
 
-## 7. 排错
+## 8. 排错
 
 | 现象 | 处理 |
 |---|---|
-| 控制台 `tag database not found` | 没建库：跑 `scripts/build_db.py` |
+| 控制台 `tag database not found` | 没建库：跑 `scripts/get_tags.py`，或 `scripts/build_db.py <dump>` |
 | 按 Tab 没反应 | 确认设置里总开关是开的；确认光标在 `.comfy-multiline-input` 文本框里 |
 | 候选框位置偏了 | 画布缩放过 100% 时按 `GetBoundingClientRect` 自动换算，仍偏就报我 |
 | 中文/日文标签搜不到 | Gelbooru 标签本身是罗马字（`hatsune_miku`），中文需先转写 |
+| `get_tags.py` 404 | release 里还没有库资产：本地跑 `scripts/make_release.py --publish` |
 
-标签数据版权归 Gelbooru 及各标签作者，本仓库只做个人检索用途。
+## 9. 许可
+
+- 代码：MIT，见 [LICENSE](LICENSE)。
+- 标签数据：派生自 Gelbooru，来源与再分发说明见 [NOTICE.md](NOTICE.md)。
+  本仓库不含任何图片，只保留 `标签名 / 帖子数 / 分类` 三个字段。

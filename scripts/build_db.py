@@ -62,10 +62,11 @@ def guess_format(path: str) -> str:
     return "txt"
 
 
-def clean_name(raw) -> str:
+def clean_name(raw, unescape: bool = True) -> str:
     if raw is None:
         return ""
-    name = html.unescape(str(raw)).strip()
+    name = html.unescape(str(raw)) if unescape else str(raw)
+    name = name.strip()
     # tag names never contain whitespace in a booru dump; collapse anyway
     name = " ".join(name.split())
     if not name:
@@ -156,6 +157,7 @@ def build(
     fts_min_count: int = 20,
     keep_deprecated: bool = False,
     fts: bool = True,
+    unescape: bool = True,
     batch: int = 20000,
 ) -> int:
     t0 = time.time()
@@ -194,7 +196,7 @@ def build(
 
     for _tid, raw_name, count, cat in rows:
         source += 1
-        name = clean_name(raw_name)
+        name = clean_name(raw_name, unescape)
         if not name:
             continue
         if int(count) < min_count:
@@ -237,9 +239,25 @@ def build(
         log("[3/4] skipped trigram index")
 
     con.commit()
+    total = con.execute("SELECT COUNT(*) FROM tags").fetchone()[0]
+
+    # small key/value metadata so clients (and the release script) know what this file is
+    con.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID")
+    con.executemany(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+        [
+            ("source", os.path.basename(input_path)),
+            ("source_format", fmt),
+            ("built_at", time.strftime("%Y-%m-%dT%H:%M:%S")),
+            ("tag_count", str(total)),
+            ("min_count", str(min_count)),
+            ("fts_min_count", str(fts_min_count if fts else 0)),
+            ("schema", "2"),
+        ],
+    )
+    con.commit()
     con.execute("ANALYZE")
     con.execute("VACUUM")
-    total = con.execute("SELECT COUNT(*) FROM tags").fetchone()[0]
     con.close()
 
     size = os.path.getsize(out_path) / (1024 * 1024)
@@ -257,6 +275,12 @@ def main() -> int:
                     help="only index tags with at least this many posts for substring search (default: 20)")
     ap.add_argument("--keep-deprecated", action="store_true", help="keep deprecated tags (category 6)")
     ap.add_argument("--no-fts", action="store_true", help="skip the substring (trigram) index")
+    ap.add_argument(
+        "--no-unescape",
+        action="store_true",
+        help="do not html.unescape tag names (use for already-clean dumps, otherwise "
+        "re-importing an existing db double-unescapes a handful of tags)",
+    )
     args = ap.parse_args()
 
     if not os.path.isfile(args.input):
@@ -274,6 +298,7 @@ def main() -> int:
         fts_min_count=max(0, args.fts_min_count),
         keep_deprecated=args.keep_deprecated,
         fts=not args.no_fts,
+        unescape=not args.no_unescape,
     )
     return 0
 

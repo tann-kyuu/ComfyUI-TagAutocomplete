@@ -55,6 +55,7 @@ class TagSearch:
         self.error: str | None = None
         self.total = 0
         self.has_fts = False
+        self.meta: dict[str, str] = {}
         self._lock = threading.Lock()
         self._con: sqlite3.Connection | None = None
         self._open()
@@ -75,6 +76,10 @@ class TagSearch:
                 ).fetchone()
                 is not None
             )
+            try:  # optional, older databases do not have it
+                self.meta = dict(con.execute("SELECT key, value FROM meta").fetchall())
+            except sqlite3.Error:
+                self.meta = {}
             self._con = con
         except sqlite3.Error as exc:  # pragma: no cover - depends on user install
             self.error = f"failed to open tag database: {exc}"
@@ -91,6 +96,7 @@ class TagSearch:
             "db": self.db_path,
             "total": self.total,
             "substring_index": self.has_fts,
+            "meta": self.meta,
             "error": self.error,
         }
 
