@@ -203,6 +203,7 @@ ComfyUI-TagAutocomplete/
 | 候选框位置偏了 | 画布缩放过 100% 时按 `GetBoundingClientRect` 自动换算，仍偏就报我 |
 | 中文/日文标签搜不到 | Gelbooru 标签本身是罗马字（`hatsune_miku`），中文需先转写 |
 | `get_tags.py` 404 | release 里还没有库资产：本地跑 `scripts/make_release.py --publish` |
+| `get_tags.py` 报 `CERTIFICATE_VERIFY_FAILED` | Clash/Surge 的 TUN+MITM 根证书在 Windows 证书库里、Python 的 certifi 不认。脚本会自动用不验证的方式重试并校 sha256；想禁止就加 `--strict-tls`，或把代理根证书导入 certifi |
 
 ## 9. 许可
 

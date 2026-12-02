@@ -16,6 +16,7 @@ import hashlib
 import os
 import shutil
 import sqlite3
+import ssl
 import sys
 import tempfile
 import urllib.error
@@ -33,11 +34,35 @@ def log(msg: str) -> None:
     print(msg, flush=True)
 
 
+# Clash / Surge 之类的代理常以 TUN + MITM 方式接管流量，它的根证书只装在 Windows
+# 证书库里，Python 带的 certifi 不认。这种情况下退一步用不校验证书的上下文，
+# 但仍然用 sha256 校验下载到的东西（--strict-tls 可禁止这个回退）。
+_TLS: dict[str, bool] = {"insecure": False, "strict": False}
+
+
+def _urlopen(req: urllib.request.Request, timeout: int):
+    if _TLS["insecure"]:
+        return urllib.request.urlopen(req, timeout=timeout, context=ssl._create_unverified_context())
+    try:
+        return urllib.request.urlopen(req, timeout=timeout)
+    except (ssl.SSLCertVerificationError, urllib.error.URLError) as exc:
+        reason = getattr(exc, "reason", exc)
+        if not isinstance(reason, ssl.SSLCertVerificationError):
+            raise
+        if _TLS["strict"]:
+            log("TLS 证书校验失败（可能是代理的 MITM 证书）。加 --insecure 重试，或把代理根证书装进 certifi。")
+            raise
+        _TLS["insecure"] = True
+        log("⚠ TLS 证书校验失败（代理 MITM？），改用不校验证书的方式重试；"
+            "下载完仍会校验 sha256")
+        return urllib.request.urlopen(req, timeout=timeout, context=ssl._create_unverified_context())
+
+
 def download(url: str, dst: str) -> bool:
     """Download ``url`` to ``dst``; return True on success."""
     req = urllib.request.Request(url, headers={"User-Agent": "ComfyUI-TagAutocomplete"})
     try:
-        with urllib.request.urlopen(req, timeout=180) as resp, open(dst, "wb") as f:
+        with _urlopen(req, 300) as resp, open(dst, "wb") as f:
             shutil.copyfileobj(resp, f)
         return True
     except urllib.error.HTTPError as exc:
@@ -54,7 +79,7 @@ def download(url: str, dst: str) -> bool:
 
 def fetch_bytes(url: str) -> bytes | None:
     req = urllib.request.Request(url, headers={"User-Agent": "ComfyUI-TagAutocomplete"})
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    with _urlopen(req, 60) as resp:
         return resp.read()
 
 
@@ -110,7 +135,13 @@ def main() -> int:
     ap.add_argument("--dest", default=os.path.join(DATA_DIR, "tags.sqlite3"), help="保存位置")
     ap.add_argument("--pending", action="store_true", help="存成 data/pending.sqlite3（ComfyUI 正在运行时用）")
     ap.add_argument("--no-verify", action="store_true", help="跳过 sha256 校验")
+    ap.add_argument(
+        "--strict-tls",
+        action="store_true",
+        help="证书校验失败时直接报错，不用不验证的方式重试",
+    )
     args = ap.parse_args()
+    _TLS["strict"] = args.strict_tls
 
     dest = os.path.join(DATA_DIR, "pending.sqlite3") if args.pending else args.dest
     log(f"下载 {args.url}")
